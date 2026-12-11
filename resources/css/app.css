@@ -1,0 +1,176 @@
+@import 'tailwindcss';
+
+@source '../js';
+
+@source not '../../storage';
+
+:root {
+    --paper: #ffffff;
+    --panel: #ffffff;
+    --sunk: #fbfbfa;
+    --ink: #1a1a1a;
+    --body: #2b2b2b;
+    --muted: #6b6b6b;
+    --faint: #a3a39e;
+    --line: #e8e8e4;
+    --soft: #f2f2ef;
+    --accent: #00758f;
+    --accent-ink: #ffffff;
+    --mark: #eef6f8;
+    --danger: #b42318;
+    --ok: #2f8a4f;
+    --selection: #c6e2ea;
+    --active-line: rgba(0, 0, 0, 0.025);
+    --mark-line: rgba(0, 117, 143, 0.08);
+    --code-keyword: #8250df;
+    --code-string: #0a3069;
+    --code-number: #0550ae;
+    --code-type: #00758f;
+    --code-function: #953800;
+    color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --paper: #161616;
+        --panel: #161616;
+        --sunk: #1b1b1a;
+        --ink: #ececea;
+        --body: #d6d6d3;
+        --muted: #a3a3a0;
+        --faint: #6a6a66;
+        --line: #2b2b29;
+        --soft: #262624;
+        --accent: #5ab4ca;
+        --accent-ink: #0b1d22;
+        --mark: #1d2a2e;
+        --danger: #f0806e;
+        --ok: #5cc48a;
+        --selection: #2d5561;
+        --active-line: rgba(255, 255, 255, 0.03);
+        --mark-line: rgba(90, 180, 202, 0.12);
+        --code-keyword: #c4a7ff;
+        --code-string: #a5d6ff;
+        --code-number: #79c0ff;
+        --code-type: #5ab4ca;
+        --code-function: #ffa657;
+        color-scheme: dark;
+    }
+}
+
+@theme inline {
+    --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+    --color-paper: var(--paper);
+    --color-panel: var(--panel);
+    --color-sunk: var(--sunk);
+    --color-ink: var(--ink);
+    --color-body: var(--body);
+    --color-muted: var(--muted);
+    --color-faint: var(--faint);
+    --color-line: var(--line);
+    --color-soft: var(--soft);
+    --color-accent: var(--accent);
+    --color-accent-ink: var(--accent-ink);
+    --color-mark: var(--mark);
+    --color-danger: var(--danger);
+    --color-ok: var(--ok);
+}
+
+@layer base {
+    body {
+        @apply bg-paper font-sans text-[14px] text-ink antialiased;
+        font-feature-settings: 'cv11', 'ss01';
+    }
+    :focus-visible {
+        @apply outline-2 outline-offset-2 outline-accent;
+    }
+}
+
+@layer components {
+    .field {
+        @apply w-full rounded-md border border-line bg-panel px-3 py-2 font-mono text-[13px] text-ink outline-none focus:border-accent;
+    }
+
+    .icon-button {
+        @apply grid size-9 place-items-center rounded-lg text-muted hover:bg-soft hover:text-ink;
+    }
+
+    .ghost-button {
+        @apply h-8 rounded-md px-2.5 text-[13px] text-muted hover:bg-soft hover:text-ink disabled:pointer-events-none disabled:opacity-40;
+    }
+
+    .prose-lesson {
+        @apply text-[15.5px] leading-[1.7] text-body;
+
+        p + p {
+            @apply mt-3;
+        }
+        a {
+            @apply text-accent underline decoration-accent/35 underline-offset-[3px] hover:decoration-accent;
+        }
+        code {
+            @apply rounded bg-soft px-1 py-px font-mono text-[0.86em] text-ink;
+        }
+        .console {
+            @apply mt-2 overflow-x-auto rounded-md bg-sunk px-3 py-2.5 font-mono text-[13px] leading-relaxed text-ink;
+        }
+    }
+}
+
+@layer components {
+    .answer {
+        @apply flex flex-col gap-3 text-[15px] leading-[1.7] text-body;
+
+        p,
+        ul,
+        ol,
+        pre,
+        h1,
+        h2,
+        h3 {
+            @apply m-0;
+        }
+        h1,
+        h2,
+        h3 {
+            @apply text-[15px] font-semibold text-ink;
+        }
+        ul {
+            @apply list-disc pl-5;
+        }
+        ol {
+            @apply list-decimal pl-5;
+        }
+        li + li {
+            @apply mt-1;
+        }
+        a {
+            @apply text-accent underline underline-offset-[3px];
+        }
+        code {
+            @apply rounded bg-soft px-1 py-px font-mono text-[0.86em] text-ink;
+        }
+        pre {
+            @apply overflow-x-auto rounded-lg border border-line bg-sunk px-3.5 py-3 font-mono text-[13px] leading-[1.65] text-ink;
+
+            code {
+                @apply bg-transparent p-0 text-[13px];
+            }
+        }
+        strong {
+            @apply font-semibold text-ink;
+        }
+    }
+
+    .caret {
+        @apply -mt-2 inline-block h-4 w-[7px] bg-ink;
+        animation: blink 1s step-end infinite;
+    }
+}
+
+@keyframes blink {
+    50% {
+        opacity: 0;
+    }
+}

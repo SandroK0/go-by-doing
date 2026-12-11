@@ -1,7 +1,6 @@
 package lessons
 
-// Input is what a lesson's program receives when it starts. Hint is for
-// programs that need something more than Run, such as a visit to their server.
+// Hint is for programs that need more than Run, such as a visit to their server...
 type Input struct {
 	Args  string `json:"args"`
 	Env   string `json:"env"`
@@ -22,7 +21,7 @@ var inputs = map[string]Input{
 	"signals":                  {Hint: "The program waits for a signal. Press Stop to send it the same one Ctrl+C does."},
 }
 
-// Files are relative to the program, or to its temporary directory with $TMPDIR/.
+// Files named $TMPDIR/... go in the program's temporary directory...
 var files = map[string]map[string]string{
 	"embed-directive": {
 		"folder/single_file.txt": "hello go\n",

@@ -3,16 +3,18 @@ package runs
 import (
 	"encoding/json"
 	"io"
-	"net/http"
 
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
 	"app/lessons"
+	"app/rules"
 	"app/runner"
 	"app/services"
 )
 
-type newRun struct {
+type NewRun struct {
 	ID     string `json:"id"`
 	Lesson string `json:"lesson"`
 	Code   string `json:"code"`
@@ -21,17 +23,20 @@ type newRun struct {
 	Stdin  string `json:"stdin"`
 }
 
-// Store runs a lesson's program, streaming one JSON event per line.
+func (f *NewRun) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.ID, rule.Required, rule.Max(100)),
+		rule.Field(&f.Lesson, rule.Required, rules.Lesson),
+		rule.Field(&f.Code, rule.Required),
+	)
+}
+
 func Store(r *web.Request) *web.Response {
-	// r.Bind would trim the whitespace from the program's input.
-	input, err := r.JSON[newRun]()
+	input, err := r.Validate[NewRun]()
 	if err != nil {
 		return web.Fail(err)
 	}
 	lesson := lessons.Find(input.Lesson)
-	if lesson == nil || input.ID == "" {
-		return web.Abort(http.StatusUnprocessableEntity)
-	}
 
 	program := runner.Program{
 		Code:   input.Code,
@@ -52,7 +57,6 @@ func Store(r *web.Request) *web.Response {
 	}).WithHeader("Content-Type", "application/x-ndjson")
 }
 
-// Destroy stops a run.
 func Destroy(r *web.Request) *web.Response {
 	services.From(r).Runner.Stop(r.PathValue("run"))
 

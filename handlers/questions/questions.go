@@ -3,16 +3,18 @@ package questions
 import (
 	"encoding/json"
 	"io"
-	"net/http"
 
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
 	"app/lessons"
+	"app/rules"
 	"app/services"
 	"app/tutor"
 )
 
-type newQuestion struct {
+type NewQuestion struct {
 	Session       string `json:"session"`
 	Lesson        string `json:"lesson"`
 	Message       string `json:"message"`
@@ -23,21 +25,24 @@ type newQuestion struct {
 	ShareLesson   bool   `json:"shareLesson"`
 }
 
-// Store asks Claude a question, streaming one JSON event per line.
+func (f *NewQuestion) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Session, rule.UUIDVersion(4)),
+		rule.Field(&f.Lesson, rule.Required, rules.Lesson),
+		rule.Field(&f.Message, rule.Required, rule.Max(4000)),
+	)
+}
+
 func Store(r *web.Request) *web.Response {
-	input, err := r.JSON[newQuestion]()
+	input, err := r.Validate[NewQuestion]()
 	if err != nil {
 		return web.Fail(err)
-	}
-	lesson := lessons.Find(input.Lesson)
-	if lesson == nil || input.Message == "" {
-		return web.Abort(http.StatusUnprocessableEntity)
 	}
 
 	question := tutor.Question{
 		Session:       input.Session,
 		Message:       input.Message,
-		Lesson:        lesson,
+		Lesson:        lessons.Find(input.Lesson),
 		Code:          input.Code,
 		Output:        input.Output,
 		SelectionFrom: input.SelectionFrom,
@@ -48,13 +53,8 @@ func Store(r *web.Request) *web.Response {
 
 	return web.Stream(func(w io.Writer) error {
 		events := json.NewEncoder(w)
-		err := claude.Ask(r, question, func(event tutor.Event) error {
+		return claude.Ask(r, question, func(event tutor.Event) error {
 			return events.Encode(event)
 		})
-		if err == tutor.ErrBadSession {
-			return events.Encode(tutor.Event{Type: "error", Text: "That conversation can't be continued. Start a new chat."})
-		}
-
-		return err
 	}).WithHeader("Content-Type", "application/x-ndjson")
 }

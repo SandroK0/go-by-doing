@@ -7,12 +7,13 @@ import (
 
 	"app/lessons"
 	"app/runner"
+	"app/tests"
 )
 
 func run(t *testing.T, program runner.Program, onEvent func(*runner.Runner, runner.Event)) (text string, exit runner.Event) {
 	t.Helper()
 	r := runner.New()
-	err := r.Run(t.Context(), "id", program, func(event runner.Event) error {
+	err := r.Run(tests.New(t).Context(), "id", program, func(event runner.Event) error {
 		if event.Type == "exit" {
 			exit = event
 		}

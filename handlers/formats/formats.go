@@ -10,9 +10,9 @@ type source struct {
 	Code string `json:"code"`
 }
 
-// Store formats a program as gofmt would. The code is empty if it doesn't parse.
+// The code comes back empty when it doesn't parse...
 func Store(r *web.Request) *web.Response {
-	input, err := r.JSON[source]()
+	input, err := r.Bind[source]()
 	if err != nil {
 		return web.Fail(err)
 	}

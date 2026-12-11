@@ -3,22 +3,22 @@
 package tutor
 
 import (
-	"bufio"
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
+	"go.laravel.com/process"
 
 	"app/lessons"
 )
@@ -37,22 +37,17 @@ The learner may share the lesson's text, their program with line numbers, its la
 - If they ask for an exercise, give one small task and keep the answer to yourself until they ask.
 - Write in Markdown.`
 
-// Tutor runs Claude Code.
 type Tutor struct {
 	Binary string
 	Model  string
-	// Dir is where Claude Code keeps conversations. Resuming one only works
-	// from the folder that started it.
+	// Claude Code resumes a conversation only from the folder that started it...
 	Dir string
 }
 
-// Question is what the learner asks, and what they chose to share with it.
 type Question struct {
-	// Session continues an earlier conversation. Empty starts a new one.
-	Session string
-	Message string
-	Lesson  *lessons.Lesson
-	// Code, Output and Selection are empty when not shared.
+	Session       string
+	Message       string
+	Lesson        *lessons.Lesson
 	Code          string
 	Output        string
 	SelectionFrom int
@@ -60,7 +55,7 @@ type Question struct {
 	ShareLesson   bool
 }
 
-// Event is part of an answer. Type is "session", "text", "done" or "error".
+// Type is session, text, done or error...
 type Event struct {
 	Type string `json:"type"`
 	Text string `json:"text,omitempty"`
@@ -68,7 +63,6 @@ type Event struct {
 
 var ErrBadSession = errors.New("tutor: the session isn't a UUID")
 
-// Ask streams Claude's answer to emit. Cancelling ctx stops Claude.
 func (t *Tutor) Ask(ctx context.Context, q Question, emit func(Event) error) error {
 	session, resume := q.Session, q.Session != ""
 	if resume {
@@ -78,9 +72,6 @@ func (t *Tutor) Ask(ctx context.Context, q Question, emit func(Event) error) err
 	} else {
 		session = uuid.NewString()
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, answerTimeout)
-	defer cancel()
 
 	args := []string{
 		"-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
@@ -99,81 +90,113 @@ func (t *Tutor) Ask(ctx context.Context, q Question, emit func(Event) error) err
 	if err := os.MkdirAll(t.Dir, 0o755); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, t.binary(), args...)
-	cmd.Dir = t.Dir
-	cmd.Env = environment()
-	cmd.Stdin = strings.NewReader(prompt(q, !resume))
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 2 * time.Second
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
+	answer := &relay{session: session, emit: emit}
+	res, err := environment().
+		Dir(t.Dir).
+		Timeout(answerTimeout).
+		Input(prompt(q, !resume)).
+		Stdout(answer).
+		Run(ctx, t.binary(), args...)
+	answer.flush()
 
-	if err := cmd.Start(); err != nil {
-		return emit(Event{Type: "error", Text: "Couldn't start Claude Code. Install it, or set CLAUDE_PATH in .env to where it is."})
-	}
-	if err := emit(Event{Type: "session", Text: session}); err != nil {
-		return err
-	}
-
-	answered, failure, err := relay(stdout, emit)
-	waitErr := cmd.Wait()
+	_, timedOut := errors.AsType[*process.TimeoutError](err)
+	_, notStarted := errors.AsType[*process.StartError](err)
 	switch {
+	case answer.err != nil || ctx.Err() != nil:
+		return answer.err
+	case notStarted:
+		return emit(Event{Type: "error", Text: "Couldn't start Claude Code. Install it, or set CLAUDE_PATH in .env to where it is."})
+	case timedOut:
+		return answer.fail("Claude took too long, so the answer was cut short.")
 	case err != nil:
-		return err
-	case failure != "":
-		return emit(Event{Type: "error", Text: failure})
-	case ctx.Err() != nil && answered:
-		return emit(Event{Type: "error", Text: "Claude took too long, so the answer was cut short."})
-	case waitErr != nil && !answered:
-		return emit(Event{Type: "error", Text: problem(stderr.String())})
+		return answer.fail(err.Error())
+	case answer.failure != "":
+		return answer.fail(answer.failure)
+	case res.Failed() && !answer.answered:
+		return answer.fail(problem(res.ErrorOutput))
 	}
 
-	return emit(Event{Type: "done"})
+	return answer.send(Event{Type: "done"})
 }
 
-// relay passes on the text of Claude's answer as it arrives. failure is
-// Claude's own error, if it gave one.
-func relay(stdout io.Reader, emit func(Event) error) (answered bool, failure string, err error) {
-	lines := bufio.NewScanner(stdout)
-	lines.Buffer(make([]byte, 64<<10), 16<<20)
+// The session goes out only once Claude has started, so a failed start leaves none to resume...
+type relay struct {
+	session  string
+	emit     func(Event) error
+	pending  []byte
+	started  bool
+	answered bool
+	failure  string
+	err      error
+}
 
-	for lines.Scan() {
-		var message struct {
-			Type    string `json:"type"`
-			IsError bool   `json:"is_error"`
-			Result  string `json:"result"`
-			Event   struct {
-				Type  string `json:"type"`
-				Delta struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"delta"`
-			} `json:"event"`
+func (r *relay) Write(data []byte) (int, error) {
+	r.pending = append(r.pending, data...)
+	for {
+		end := bytes.IndexByte(r.pending, '\n')
+		if end < 0 {
+			break
 		}
-		if json.Unmarshal(lines.Bytes(), &message) != nil {
-			continue
-		}
-
-		switch {
-		case message.Type == "stream_event" && message.Event.Delta.Type == "text_delta":
-			answered = true
-			if err := emit(Event{Type: "text", Text: message.Event.Delta.Text}); err != nil {
-				return answered, "", err
-			}
-		case message.Type == "result" && message.IsError:
-			failure = message.Result
-			if failure == "" {
-				failure = "Claude couldn't answer."
-			}
-		}
+		r.line(r.pending[:end])
+		r.pending = r.pending[end+1:]
 	}
 
-	return answered, failure, nil
+	return len(data), nil
+}
+
+func (r *relay) flush() {
+	if len(r.pending) > 0 {
+		r.line(r.pending)
+		r.pending = nil
+	}
+}
+
+func (r *relay) line(line []byte) {
+	var message struct {
+		Type    string `json:"type"`
+		IsError bool   `json:"is_error"`
+		Result  string `json:"result"`
+		Event   struct {
+			Delta struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"delta"`
+		} `json:"event"`
+	}
+	if json.Unmarshal(line, &message) != nil {
+		return
+	}
+
+	switch {
+	case message.Type == "stream_event" && message.Event.Delta.Type == "text_delta":
+		r.answered = true
+		r.send(Event{Type: "text", Text: message.Event.Delta.Text})
+	case message.Type == "result" && message.IsError:
+		r.failure = cmp.Or(message.Result, "Claude couldn't answer.")
+	}
+}
+
+func (r *relay) send(event Event) error {
+	if r.err != nil {
+		return r.err
+	}
+	if !r.started {
+		r.started = true
+		r.err = r.emit(Event{Type: "session", Text: r.session})
+	}
+	if r.err == nil {
+		r.err = r.emit(event)
+	}
+
+	return r.err
+}
+
+func (r *relay) fail(text string) error {
+	if !r.started {
+		return r.emit(Event{Type: "error", Text: text})
+	}
+
+	return r.send(Event{Type: "error", Text: text})
 }
 
 func problem(stderr string) string {
@@ -195,32 +218,29 @@ func (t *Tutor) binary() string {
 	if path, err := exec.LookPath("claude"); err == nil {
 		return path
 	}
-	// Where Claude Code's installer puts it, which a dev server's PATH may lack.
+	// Claude Code's installer puts it here, which a dev server's PATH may lack...
 	home, _ := os.UserHomeDir()
 
 	return filepath.Join(home, ".local", "bin", "claude")
 }
 
-// environment passes on what Claude Code needs to sign in, but not the app's
-// secrets from .env, nor the markers of a Claude Code session the server
-// itself may run in.
-func environment() []string {
-	var env []string
+// Claude Code needs its sign-in, but not the app's secrets from .env, nor the markers of a Claude Code session the server may run in...
+func environment() *process.Runner {
+	tool := process.WithoutInheritingEnv()
 	for _, pair := range os.Environ() {
-		name, _, _ := strings.Cut(pair, "=")
+		name, value, _ := strings.Cut(pair, "=")
 		switch {
 		case name == "PATH", name == "HOME", name == "USER", name == "LOGNAME", name == "SHELL",
 			name == "LANG", name == "TMPDIR", name == "CLAUDE_CONFIG_DIR",
 			strings.HasPrefix(name, "ANTHROPIC_"):
-			env = append(env, pair)
+			tool = tool.Env(name, value)
 		}
 	}
 
-	return env
+	return tool
 }
 
-// prompt puts what the learner shared around their question. The lesson goes
-// only into a conversation's first message, since Claude remembers it.
+// Claude remembers the lesson, so only a conversation's first prompt carries it...
 func prompt(q Question, first bool) string {
 	var b strings.Builder
 

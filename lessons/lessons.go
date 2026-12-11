@@ -16,48 +16,40 @@ import (
 //go:embed content
 var content embed.FS
 
-// Summary identifies a lesson in the table of contents.
 type Summary struct {
 	ID     string `json:"id"`
 	Title  string `json:"title"`
 	Number int    `json:"number"`
 }
 
-// Section is a passage of prose and the lines of the program it describes.
-// From and To are 1-based and zero when the passage describes no code.
+// From and To are 1-based lines, and zero when a passage describes no code...
 type Section struct {
 	HTML string `json:"html"`
 	From int    `json:"from"`
 	To   int    `json:"to"`
 }
 
-// Console is a passage from the example's terminal session.
 type Console struct {
 	HTML string `json:"html"`
 	Code string `json:"code"`
 }
 
-// Lesson is one example, ready to read and run.
 type Lesson struct {
 	Summary
-	Sections []Section `json:"sections"`
-	Console  []Console `json:"console"`
-	Code     string    `json:"code"`
-	IsTest   bool      `json:"isTest"`
-	Input    Input     `json:"input"`
-	Previous *Summary  `json:"previous"`
-	Next     *Summary  `json:"next"`
-	// Files are written beside the program before it runs.
-	Files map[string]string `json:"-"`
+	Sections []Section         `json:"sections"`
+	Console  []Console         `json:"console"`
+	Code     string            `json:"code"`
+	IsTest   bool              `json:"isTest"`
+	Input    Input             `json:"input"`
+	Previous *Summary          `json:"previous"`
+	Next     *Summary          `json:"next"`
+	Files    map[string]string `json:"-"`
 }
 
-// All lists every lesson in reading order.
 var All = load()
 
-// Contents lists every lesson by topic, in reading order.
 var Contents = group(All)
 
-// Find returns the lesson with the given ID, or nil.
 func Find(id string) *Lesson {
 	for _, lesson := range All {
 		if lesson.ID == id {
@@ -99,13 +91,11 @@ func load() []*Lesson {
 	return all
 }
 
-// Topic is a run of lessons about one subject.
 type Topic struct {
 	Name    string    `json:"name"`
 	Lessons []Summary `json:"lessons"`
 }
 
-// topics names each topic and the number of its first lesson.
 var topics = []struct {
 	name  string
 	first int
@@ -136,8 +126,7 @@ func group(all []*Lesson) []Topic {
 	return contents
 }
 
-// read returns an embedded file's text, which is empty if there's no such
-// file: a few examples have no terminal session.
+// A few examples have no terminal session...
 func read(name string) string {
 	data, _ := content.ReadFile(path.Join("content", name))
 
@@ -150,12 +139,10 @@ func slug(title string) string {
 	return separators.ReplaceAllString(strings.ReplaceAll(strings.ToLower(title), "'", ""), "-")
 }
 
-// A comment needs a space after its slashes, so directives like //go:embed
-// stay in the program.
+// A space after the slashes keeps directives like //go:embed in the program...
 var goComment = regexp.MustCompile(`^\s*//(?:\s|$)`)
 
-// parseSource splits a program into prose and code. Each passage of prose
-// covers the code below it, up to the next passage.
+// Each passage of prose covers the code below it, up to the next passage...
 func parseSource(source string) ([]Section, string) {
 	type passage struct {
 		prose    []string
@@ -183,8 +170,7 @@ func parseSource(source string) ([]Section, string) {
 
 		inProse = false
 		if line == "" {
-			// Removing comments can leave blank lines next to each other,
-			// or at the top of a block.
+			// Removed comments leave doubled blank lines, and blank lines atop blocks...
 			if len(code) > 0 && code[len(code)-1] != "" && !strings.HasSuffix(code[len(code)-1], "{") {
 				code = append(code, "")
 			}
@@ -205,7 +191,7 @@ func parseSource(source string) ([]Section, string) {
 	for i, p := range passages {
 		sections[i] = Section{HTML: markdown(p.prose), From: p.from, To: p.to}
 	}
-	// The introduction sits above the package clause, but isn't about it.
+	// The introduction sits above the package clause, but isn't about it...
 	if len(sections) > 0 && strings.HasPrefix(code[max(sections[0].From-1, 0)], "package ") {
 		sections[0].From, sections[0].To = 0, 0
 	}
@@ -215,7 +201,6 @@ func parseSource(source string) ([]Section, string) {
 
 var shellComment = regexp.MustCompile(`^\s*#\s`)
 
-// parseConsole splits a terminal session into prose and transcripts.
 func parseConsole(source string) []Console {
 	passages := []Console{}
 	var prose, code []string
@@ -246,7 +231,7 @@ func parseConsole(source string) []Console {
 	return passages
 }
 
-// The content is bundled with the app, so its inline HTML is trusted.
+// The content is bundled with the app, so its inline HTML is trusted...
 var renderer = goldmark.New(goldmark.WithRendererOptions(html.WithUnsafe()))
 
 func markdown(lines []string) string {

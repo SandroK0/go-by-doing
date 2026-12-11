@@ -30,3 +30,18 @@ func TestOnlyThisMachineMayRunPrograms(t *testing.T) {
 		"id": "1", "lesson": "hello-world", "code": "package main\n\nfunc main() {}\n",
 	}).AssertStatus(421)
 }
+
+func TestAProgramGetsItsInputExactlyAsTyped(t *testing.T) {
+	tests.New(t).PostJSON("http://localhost/runs", map[string]string{
+		"id":     "1",
+		"lesson": "hello-world",
+		"code":   "package main\n\nimport (\n\t\"fmt\"\n\t\"io\"\n\t\"os\"\n)\n\nfunc main() {\n\tin, _ := io.ReadAll(os.Stdin)\n\tfmt.Printf(\"[%s]\", in)\n}\n",
+		"stdin":  "  indented\n",
+	}).AssertOK().AssertSee(`[  indented\n]`)
+}
+
+func TestARunNeedsALesson(t *testing.T) {
+	tests.New(t).PostJSON("http://localhost/runs", map[string]string{
+		"id": "1", "lesson": "nonsense", "code": "package main\n\nfunc main() {}\n",
+	}).AssertUnprocessable()
+}

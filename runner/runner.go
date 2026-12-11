@@ -7,13 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"go.laravel.com/date"
+	"go.laravel.com/process"
 )
 
 const (
@@ -23,29 +24,24 @@ const (
 	outputLimit  = 512 << 10
 )
 
-// Program is a Go program to run and what it receives when it starts.
 type Program struct {
 	Code   string
 	IsTest bool
 	Args   string
 	Env    string
 	Stdin  string
-	// Files are written beside the program, or in its temporary directory
-	// if their name starts with $TMPDIR/.
+	// Files named $TMPDIR/... go in the program's temporary directory...
 	Files map[string]string
 }
 
-// Event is something that happened while a program built or ran. Type is
-// "start", "build" (compiler output), "stdout", "stderr", or "exit".
+// Type is start, build, stdout, stderr or exit...
 type Event struct {
-	Type string `json:"type"`
-	Text string `json:"text,omitempty"`
-	// Code and Millis are set on "exit". Code is -1 if a signal ended the program.
-	Code   int   `json:"code"`
-	Millis int64 `json:"millis"`
+	Type   string `json:"type"`
+	Text   string `json:"text,omitempty"`
+	Code   int    `json:"code"`
+	Millis int64  `json:"millis"`
 }
 
-// Runner runs programs, and can stop the ones in progress.
 type Runner struct {
 	mu   sync.Mutex
 	runs map[string]context.CancelFunc
@@ -55,7 +51,6 @@ func New() *Runner {
 	return &Runner{runs: map[string]context.CancelFunc{}}
 }
 
-// Stop interrupts a run as Ctrl+C would, and kills it if it doesn't exit soon after.
 func (r *Runner) Stop(id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -65,8 +60,6 @@ func (r *Runner) Stop(id string) {
 	}
 }
 
-// Run builds and runs a program, and returns once it exits. It calls emit for
-// each event, one at a time. Cancelling ctx kills the program.
 func (r *Runner) Run(ctx context.Context, id string, program Program, emit func(Event) error) error {
 	ctx, kill := context.WithCancel(ctx)
 	defer kill()
@@ -98,22 +91,17 @@ func (r *Runner) Run(ctx context.Context, id string, program Program, emit func(
 
 	out := &output{emit: emit, kill: kill}
 	binary := filepath.Join(dir, "program")
+	tool := environment(temp).Dir(work).Quietly()
 
-	build := exec.Command("go", "build", "-o", binary, ".")
+	build := []string{"build", "-o", binary, "."}
 	if program.IsTest {
-		build = exec.Command("go", "test", "-c", "-o", binary, ".")
+		build = []string{"test", "-c", "-o", binary, "."}
 	}
-	build.Dir = work
-	build.Env = environment(temp)
-	build.Stdout = out.stream("build")
-	build.Stderr = build.Stdout
-
-	began := time.Now()
-	buildCtx, cancel := context.WithTimeout(stopped, buildTimeout)
-	defer cancel()
-	// There's nothing to interrupt gracefully in a build, so Stop kills it.
-	if err := execute(buildCtx, buildCtx, build); err != nil {
-		return out.exit(build, err, began)
+	began := date.Now(ctx)
+	compiler := out.stream("build")
+	res, err := tool.Timeout(buildTimeout).Stdout(compiler).Stderr(compiler).Run(stopped, "go", build...)
+	if err != nil || res.Failed() {
+		return out.exit(ctx, res, err, began)
 	}
 
 	out.send(Event{Type: "start"})
@@ -122,68 +110,37 @@ func (r *Runner) Run(ctx context.Context, id string, program Program, emit func(
 	if program.IsTest {
 		args = testArgs(args)
 	}
-	run := exec.Command(binary, args...)
-	run.Dir = work
-	run.Env = append(environment(temp), strings.Fields(program.Env)...)
-	run.Stdin = strings.NewReader(program.Stdin)
-	run.Stdout = out.stream("stdout")
-	run.Stderr = out.stream("stderr")
-
-	began = time.Now()
-	runCtx, cancelRun := context.WithTimeoutCause(ctx, runTimeout, errors.New("time limit"))
-	defer cancelRun()
-	err = execute(runCtx, stopped, run)
-	if ctx.Err() == nil && runCtx.Err() != nil {
-		out.send(Event{Type: "stderr", Text: fmt.Sprintf("\nStopped after %s.\n", runTimeout)})
+	for _, pair := range strings.Fields(program.Env) {
+		name, value, _ := strings.Cut(pair, "=")
+		tool = tool.Env(name, value)
 	}
 
-	return out.exit(run, err, began)
-}
-
-// execute runs a command in its own process group, so that stopping it also
-// stops whatever it started. The end of ctx kills the group; the end of
-// stopped interrupts it first.
-func execute(ctx, stopped context.Context, cmd *exec.Cmd) error {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	// Don't wait for a leftover grandchild that still holds the output open.
-	cmd.WaitDelay = stopGrace
-
-	if err := ctx.Err(); err != nil {
-		return err
+	began = date.Now(ctx)
+	running, err := tool.Timeout(runTimeout).
+		Input(program.Stdin).
+		Stdout(out.stream("stdout")).
+		Stderr(out.stream("stderr")).
+		Start(ctx, binary, args...)
+	if err != nil {
+		return out.exit(ctx, nil, err, began)
 	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	group := -cmd.Process.Pid
 
-	done := make(chan struct{})
-	watched := make(chan struct{})
-	go func() {
-		defer close(watched)
-		select {
-		case <-done:
+	interrupt := context.AfterFunc(stopped, func() {
+		if ctx.Err() != nil {
 			return
-		case <-ctx.Done():
-		case <-stopped.Done():
-			if ctx.Err() == nil {
-				syscall.Kill(group, syscall.SIGINT)
-				select {
-				case <-done:
-					return
-				case <-ctx.Done():
-				case <-time.After(stopGrace):
-				}
-			}
 		}
-		syscall.Kill(group, syscall.SIGKILL)
-	}()
+		_ = running.Signal(os.Interrupt)
+		select {
+		case <-running.Done():
+		case <-time.After(stopGrace):
+			kill()
+		}
+	})
+	defer interrupt()
 
-	err := cmd.Wait()
-	close(done)
-	<-watched
-	syscall.Kill(group, syscall.SIGKILL) // Anything it left running.
+	res, err = running.Wait()
 
-	return err
+	return out.exit(ctx, res, err, began)
 }
 
 func write(dir, temp string, program Program) error {
@@ -217,21 +174,22 @@ func write(dir, temp string, program Program) error {
 	return nil
 }
 
-// environment passes on only what programs need, because the app's own
-// environment holds secrets from its .env file.
-func environment(temp string) []string {
-	env := []string{"TMPDIR=" + temp, "GOTOOLCHAIN=local", "GOWORK=off"}
+// The app's own environment holds the secrets from .env...
+func environment(temp string) *process.Runner {
+	tool := process.WithoutInheritingEnv().
+		Env("TMPDIR", temp).
+		Env("GOTOOLCHAIN", "local").
+		Env("GOWORK", "off")
 	for _, name := range []string{"PATH", "HOME", "USER", "SHELL", "LANG", "GOPATH", "GOCACHE"} {
 		if value, ok := os.LookupEnv(name); ok {
-			env = append(env, name+"="+value)
+			tool = tool.Env(name, value)
 		}
 	}
 
-	return env
+	return tool
 }
 
-// testArgs turns go test's flags into those of the test binary: -bench
-// becomes -test.bench.
+// A test binary names go test's flags -test.bench, -test.v and so on...
 func testArgs(args []string) []string {
 	converted := make([]string, len(args))
 	for i, arg := range args {
@@ -244,8 +202,7 @@ func testArgs(args []string) []string {
 	return converted
 }
 
-// output sends a program's output as events, one at a time. It kills the
-// program if nobody is listening, or if it prints far too much.
+// A program is killed once nobody listens, or once it prints far too much...
 type output struct {
 	mu   sync.Mutex
 	emit func(Event) error
@@ -266,19 +223,19 @@ func (o *output) send(event Event) {
 	}
 }
 
-func (o *output) exit(cmd *exec.Cmd, err error, began time.Time) error {
-	code := 0
-	if err != nil {
-		code = -1
-		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-			code = exit.ExitCode()
-		} else if cmd.ProcessState == nil && !errors.Is(err, context.Canceled) {
-			o.send(Event{Type: "stderr", Text: err.Error() + "\n"})
-		} else if cmd.ProcessState != nil {
-			code = cmd.ProcessState.ExitCode()
-		}
+func (o *output) exit(ctx context.Context, res *process.Result, err error, began time.Time) error {
+	code := -1
+	if res != nil {
+		code = res.ExitCode
 	}
-	o.send(Event{Type: "exit", Code: code, Millis: time.Since(began).Milliseconds()})
+
+	_, startFailed := errors.AsType[*process.StartError](err)
+	if timedOut, ok := errors.AsType[*process.TimeoutError](err); ok {
+		o.send(Event{Type: "stderr", Text: fmt.Sprintf("\nStopped after %s.\n", timedOut.Timeout)})
+	} else if startFailed {
+		o.send(Event{Type: "stderr", Text: err.Error() + "\n"})
+	}
+	o.send(Event{Type: "exit", Code: code, Millis: date.Now(ctx).Sub(began).Milliseconds()})
 
 	return o.err
 }

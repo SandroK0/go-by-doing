@@ -18,7 +18,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 	route.Get("/", lessons.Index)
 	route.Get("/{lesson}", lessons.Show)
 
-	// These run code on this machine, so they only exist where you develop.
+	// These run code on this machine, so they only exist where you develop...
 	if cfg.App.Env != config.Production {
 		route.Middleware(runner.LocalOnly{}).Group(func(route *routing.Router) {
 			route.Post("/runs", runs.Store)

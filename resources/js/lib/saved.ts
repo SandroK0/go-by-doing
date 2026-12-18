@@ -25,3 +25,11 @@ export function savedNumber(name: string, fallback: number): number {
 export function saveNumber(name: string, value: number): void {
     localStorage.setItem(`go-by-doing:${name}`, String(value));
 }
+
+export function savedFlag(name: string): boolean {
+    return localStorage.getItem(`go-by-doing:${name}`) === 'on';
+}
+
+export function saveFlag(name: string, on: boolean): void {
+    localStorage.setItem(`go-by-doing:${name}`, on ? 'on' : 'off');
+}

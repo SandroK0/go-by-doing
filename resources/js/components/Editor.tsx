@@ -2,7 +2,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirro
 import { go } from '@codemirror/lang-go';
 import { bracketMatching, HighlightStyle, indentOnInput, indentUnit, syntaxHighlighting } from '@codemirror/language';
 import { type Diagnostic, setDiagnostics } from '@codemirror/lint';
-import { type EditorSelection, EditorState, Prec, StateEffect, StateField } from '@codemirror/state';
+import { Compartment, type EditorSelection, EditorState, Prec, StateEffect, StateField } from '@codemirror/state';
 import {
     Decoration,
     type DecorationSet,
@@ -15,6 +15,7 @@ import {
     ViewPlugin,
 } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
+import { vim } from '@replit/codemirror-vim';
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete';
 import { searchKeymap } from '@codemirror/search';
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
@@ -25,12 +26,14 @@ export interface EditorHandle {
     // Puts code from Claude in: a whole program replaces the file, anything
     // else replaces the selection. Undo takes it back out.
     put(code: string): void;
+    focus(): void;
     highlight(from: number, to: number, reveal: boolean): void;
     showErrors(errors: { line: number; column: number; message: string }[]): void;
 }
 
 interface Props {
     initial: string;
+    vim: boolean;
     onAsk: (from: number, to: number) => void;
     onChange: (code: string) => void;
     onRun: () => void;
@@ -134,13 +137,26 @@ const theme = EditorView.theme({
         cursor: 'pointer',
     },
     '.ask-selection[hidden]': { display: 'none' },
+    '&:has(.cm-vim-panel) .ask-selection': { bottom: '44px' },
+    '.cm-vim-panel': { padding: '4px 16px', fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--muted)' },
+    '.cm-vim-panel input': { color: 'var(--ink)', fontFamily: 'var(--font-mono)' },
+    '.cm-fat-cursor': { background: 'var(--ink) !important', color: 'var(--panel) !important' },
+    '&:not(.cm-focused) .cm-fat-cursor': { background: 'none !important', outline: '1px solid var(--ink)' },
     '.ask-selection span': { opacity: '0.6', fontSize: '12px', fontWeight: '400' },
     '.cm-diagnostic-error': { borderLeftColor: 'var(--danger)' },
-    '.cm-panels': { backgroundColor: 'var(--paper)', color: 'var(--ink)' },
+    '.cm-panels': { backgroundColor: 'var(--panel)', color: 'var(--ink)' },
+    '.cm-panels-bottom': { borderTop: '1px solid var(--line)' },
 });
 
+// Vim must come before every other keymap, so it reads keys first...
+const keys = new Compartment();
+const vimMode = (on: boolean) => (on ? vim({ status: true }) : []);
+
 // A Go editor. Mod-Enter runs the program.
-const Editor = forwardRef<EditorHandle, Props>(function Editor({ initial, onChange, onRun, onAsk }, handle) {
+const Editor = forwardRef<EditorHandle, Props>(function Editor(
+    { initial, vim: vimOn, onChange, onRun, onAsk },
+    handle,
+) {
     const host = useRef<HTMLDivElement>(null);
     const view = useRef<EditorView | null>(null);
     const callbacks = useRef({ onChange, onRun, onAsk });
@@ -156,19 +172,7 @@ const Editor = forwardRef<EditorHandle, Props>(function Editor({ initial, onChan
             return Boolean(lines);
         }
 
-        // A button in the editor's corner that asks Claude about the selected
-        // lines. It waits until the learner lets go, so selecting stays smooth.
-        const offerAsk = StateEffect.define<null>();
-        const askLines = StateField.define<{ from: number; to: number } | null>({
-            create: () => null,
-            update(current, transaction) {
-                if (transaction.effects.some((effect) => effect.is(offerAsk))) {
-                    return selectedLines(transaction.state);
-                }
-
-                return transaction.selection || transaction.docChanged ? null : current;
-            },
-        });
+        // The button sits in a fixed corner, so keeping it in step with the selection costs nothing...
         const askButton = ViewPlugin.define((view) => {
             const button = document.createElement('button');
             button.className = 'ask-selection';
@@ -176,33 +180,25 @@ const Editor = forwardRef<EditorHandle, Props>(function Editor({ initial, onChan
             button.onmousedown = (event) => event.preventDefault();
             button.onclick = () => ask(view.state);
             view.dom.appendChild(button);
-
-            const offer = () => {
-                if (!view.state.selection.main.empty && !view.state.field(askLines)) {
-                    view.dispatch({ effects: offerAsk.of(null) });
-                }
-            };
-            // A drag can end outside the editor.
-            const release = () => requestAnimationFrame(offer);
-            document.addEventListener('pointerup', release);
-            view.dom.addEventListener('keyup', release);
+            let shown = '';
 
             return {
                 update(update) {
-                    const lines = update.state.field(askLines);
-                    if (lines === update.startState.field(askLines)) {
+                    if (!update.selectionSet && !update.docChanged) {
                         return;
                     }
+                    const lines = selectedLines(update.state);
+                    const label = lines ? lineLabel(lines) : '';
+                    if (label === shown) {
+                        return;
+                    }
+                    shown = label;
                     button.hidden = !lines;
                     if (lines) {
-                        button.innerHTML = `Ask about ${lineLabel(lines)}<span>⌘I</span>`;
+                        button.innerHTML = `Ask about ${label}<span>⌘I</span>`;
                     }
                 },
-                destroy() {
-                    button.remove();
-                    document.removeEventListener('pointerup', release);
-                    view.dom.removeEventListener('keyup', release);
-                },
+                destroy: () => button.remove(),
             };
         });
 
@@ -211,13 +207,13 @@ const Editor = forwardRef<EditorHandle, Props>(function Editor({ initial, onChan
             state: EditorState.create({
                 doc: initial,
                 extensions: [
+                    keys.of(vimMode(vimOn)),
                     Prec.highest(
                         keymap.of([
                             { key: 'Mod-Enter', run: () => (callbacks.current.onRun(), true) },
                             { key: 'Mod-i', run: (view) => ask(view.state) },
                         ]),
                     ),
-                    askLines,
                     askButton,
                     lineNumbers(),
                     highlightActiveLine(),
@@ -257,12 +253,17 @@ const Editor = forwardRef<EditorHandle, Props>(function Editor({ initial, onChan
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
+    useEffect(() => {
+        view.current?.dispatch({ effects: keys.reconfigure(vimMode(vimOn)) });
+    }, [vimOn]);
+
     useImperativeHandle(handle, () => ({
         value: () => view.current!.state.doc.toString(),
         replace(code) {
             const editor = view.current!;
             editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: code } });
         },
+        focus: () => view.current?.focus(),
         put(code) {
             const editor = view.current!;
             const whole = /^\s*package\s/.test(code);

@@ -7,7 +7,7 @@ import Editor, { type EditorHandle } from '../../components/Editor';
 import Output, { type Chunk } from '../../components/Output';
 import Split from '../../components/Split';
 import { useChat } from '../../lib/chat';
-import { saveCode, savedCode } from '../../lib/saved';
+import { saveCode, savedCode, saveFlag, savedFlag } from '../../lib/saved';
 import { format, run, stop } from '../../lib/server';
 import type { Lesson, Section, Summary, Topic } from '../../types';
 
@@ -342,6 +342,7 @@ function Code({
     onAsk: (from: number, to: number) => void;
     onExplainError: () => void;
 }) {
+    const [vimOn, setVimOn] = useState(() => savedFlag('vim'));
     const [initial] = useState(() => savedCode(lesson.id) ?? lesson.code);
     const [edited, setEdited] = useState(initial !== lesson.code);
     const [chunks, setChunks] = useState<Chunk[]>([]);
@@ -467,6 +468,21 @@ function Code({
                         {hasInput && <span className="size-1.5 rounded-full bg-accent" aria-label="(set)" />}
                     </Tab>
                     <div className="ml-auto flex items-center gap-1">
+                        <button
+                            aria-pressed={vimOn}
+                            onClick={() => {
+                                saveFlag('vim', !vimOn);
+                                setVimOn(!vimOn);
+                                editorRef.current?.focus();
+                            }}
+                            title={vimOn ? 'Vim keys are on' : 'Use Vim keys in the editor'}
+                            className={`mr-1 inline-flex h-[26px] items-center gap-1.5 rounded-full border px-2.5 text-xs ${
+                                vimOn ? 'border-accent/30 bg-mark text-accent' : 'border-line text-muted hover:text-ink'
+                            }`}
+                        >
+                            <span className={`size-1.5 rounded-full ${vimOn ? 'bg-accent' : 'bg-faint'}`} aria-hidden />
+                            Vim
+                        </button>
                         <button onClick={() => void tidy()} className="ghost-button">
                             Format
                         </button>
@@ -499,6 +515,7 @@ function Code({
                     <Editor
                         ref={editorRef}
                         initial={initial}
+                        vim={vimOn}
                         onRun={() => void start()}
                         onAsk={onAsk}
                         onChange={(code) => {

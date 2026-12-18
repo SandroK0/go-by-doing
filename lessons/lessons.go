@@ -234,11 +234,15 @@ func parseConsole(source string) []Console {
 // The content is bundled with the app, so its inline HTML is trusted...
 var renderer = goldmark.New(goldmark.WithRendererOptions(html.WithUnsafe()))
 
+// Links that leave the site open in a new tab, so the lesson and its code stay where they are.
+// Some lessons write their links as HTML, so this runs on the finished page...
+var outsideLink = regexp.MustCompile(`<a href="(https?://[^"]*)">`)
+
 func markdown(lines []string) string {
 	var out bytes.Buffer
 	if err := renderer.Convert([]byte(strings.Join(lines, "\n")), &out); err != nil {
 		panic(err) // Writing to a buffer can't fail.
 	}
 
-	return out.String()
+	return outsideLink.ReplaceAllString(out.String(), `<a href="$1" target="_blank" rel="noreferrer">`)
 }

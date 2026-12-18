@@ -50,3 +50,20 @@ func TestEveryLessonHasATopic(t *testing.T) {
 		t.Errorf("topics hold %d lessons, want %d", count, len(All))
 	}
 }
+
+func TestOutsideLinksOpenInANewTab(t *testing.T) {
+	html := markdown([]string{
+		"See [closures](https://en.wikipedia.org/wiki/Closure) and [tickers](tickers).",
+		`Or <a href="https://en.wikipedia.org/wiki/Recursion_(computer_science)">recursion</a>.`,
+	})
+
+	if !strings.Contains(html, `<a href="https://en.wikipedia.org/wiki/Closure" target="_blank" rel="noreferrer">`) {
+		t.Errorf("outside link should open in a new tab: %s", html)
+	}
+	if !strings.Contains(html, `<a href="https://en.wikipedia.org/wiki/Recursion_(computer_science)" target="_blank" rel="noreferrer">`) {
+		t.Errorf("outside link written as HTML should open in a new tab: %s", html)
+	}
+	if !strings.Contains(html, `<a href="tickers">`) {
+		t.Errorf("lesson link should stay in the tab: %s", html)
+	}
+}
